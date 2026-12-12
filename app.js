@@ -107,7 +107,7 @@ function overview(m) {
     '<div class="hint">' + m.wait.lead + ' <b>' + m.wait.date + '</b> ' + m.wait.tail + '</div></div>';
   const avgTxt = m.avg === null ? '–' : m.avg.toFixed(1);
   h += '<div class="stats">' +
-    '<div class="stat"><span class="tiny mute">Avg gap, last 10</span><span class="v mono" style="color:' + (m.avg !== null && m.avg >= T ? 'var(--acc)' : 'var(--ink)') + '">' + avgTxt + '<small> / ' + T + ' d</small></span></div>' +
+    '<div class="stat"><span class="tiny mute">Avg gap, last 10</span><span class="v mono" style="color:' + (m.avg !== null && m.avg >= T ? 'var(--acc)' : 'var(--ink)') + '">' + avgTxt + '<small>/' + T + '</small></span></div>' +
     '<div class="stat"><span class="tiny mute">Uses, 90 days</span><span class="v mono">' + m.in90.length + '</span></div>' +
     '<div class="stat"><span class="tiny mute">Longest gap</span><span class="v mono">' + (m.gaps.length ? Math.max(...m.gaps) + '<small> d</small>' : '–') + '</span></div></div>';
   // gap bars
