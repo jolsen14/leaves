@@ -327,6 +327,7 @@ async function sbFetch(path, opts, token) {
   return data;
 }
 function setSession(d) {
+  S.setup = true;
   S.auth = { at: d.access_token, rt: d.refresh_token, exp: Date.now() + (d.expires_in || 3600) * 1000, uid: d.user && d.user.id, email: d.user && d.user.email };
   rawSave();
 }
@@ -385,8 +386,7 @@ const Sync = {
       if (push.length) await sbFetch('/rest/v1/uses?on_conflict=user_id,id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(push) }, tk);
       const rs = sets[0], rsu = rs ? Date.parse(rs.updated_at) : 0;
       if (rs && rsu > (S.su || 0)) { S.name = rs.name; S.target = rs.target; S.su = rsu; }
-      else if (!rs || (S.su || 0) > rsu) {
-        if (!S.su) S.su = now;
+      else if ((S.su || 0) > rsu) {
         await sbFetch('/rest/v1/settings?on_conflict=user_id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ user_id: uid, name: S.name, target: S.target, updated_at: new Date(S.su).toISOString() }) }, tk);
       }
       if (S.uses.length || S.name) S.setup = true;
