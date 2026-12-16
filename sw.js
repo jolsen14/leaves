@@ -1,4 +1,4 @@
-const VERSION = 'leaves-v2';
+const VERSION = 'leaves-v3';
 const SHELL = ['./', 'index.html', 'app.js', 'demo.js', 'manifest.webmanifest',
   'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/favicon.png'];
 
@@ -24,11 +24,15 @@ self.addEventListener('fetch', (e) => {
     }).catch(() => caches.match('index.html')));
     return;
   }
-  e.respondWith(caches.match(req).then((hit) => {
-    const net = fetch(req).then((res) => {
-      if (res && (res.ok || res.type === 'opaque')) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
-      return res;
-    }).catch(() => hit);
-    return hit || net;
-  }));
+  if (isFont) {
+    e.respondWith(caches.match(req).then((hit) => hit || fetch(req).then((res) => {
+      const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); return res;
+    })));
+    return;
+  }
+  // App files: network first so updates arrive right away, cache when offline.
+  e.respondWith(fetch(req).then((res) => {
+    if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
+    return res;
+  }).catch(() => caches.match(req)));
 });

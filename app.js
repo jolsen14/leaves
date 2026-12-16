@@ -9,16 +9,32 @@ const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct
 const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 // ---------- storage ----------
-const blank = () => ({ v: 1, setup: false, name: '', target: 10, uses: [], demo: false, stash: null });
+const blank = () => ({ v: 1, setup: false, name: '', target: 10, uses: [], demo: false, stash: null, deleted: {}, su: 0, auth: null, lastSync: 0 });
 let S;
 function load() {
   try { const raw = localStorage.getItem(KEY); if (raw) return Object.assign(blank(), JSON.parse(raw)); } catch (e) {}
   return blank();
 }
+// Change tracking for sync: stamp edited uses, record deletions, stamp settings.
+let seen = {}, seenSet = '';
+const body = (u) => JSON.stringify([u.d, u.t, u.before || '', u.after || '', u.note || '', u.ctx || '']);
+function snap() { seen = {}; S.uses.forEach((u) => { seen[u.id] = body(u); }); seenSet = S.name + '|' + S.target; }
+function stamp() {
+  if (S.demo) return;
+  const now = Date.now(), ids = {};
+  S.uses.forEach((u) => { ids[u.id] = 1; if (seen[u.id] !== body(u)) { u.u = now; delete S.deleted[u.id]; } });
+  Object.keys(seen).forEach((id) => { if (!ids[id]) S.deleted[id] = now; });
+  if (seenSet !== S.name + '|' + S.target) S.su = now;
+  snap();
+}
 function save() {
+  stamp();
+  if (typeof Sync !== 'undefined') Sync.soon();
   try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save on this device.'); }
 }
 S = load();
+S.deleted = S.deleted || {};
+snap();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
 // ---------- dates ----------
@@ -78,6 +94,8 @@ let fwin = '90d';
 let sheet = null; // {id?, d, t, before, after, note, ctx, confirmDel}
 let lastUndo = null;
 let confirmErase = false;
+let authSheet = null; // {mode:'in'|'up'|'forgot'|'reset', email, msg, busy, token}
+let pendingWho = false;
 const $ = (id) => document.getElementById(id);
 
 function render() {
@@ -202,14 +220,31 @@ function goals(m) {
     '<span class="small mute">Averaged over your last 10 gaps. That is about ' + mg + (mg === 1 ? ' use' : ' uses') + ' a month.' + (m.avg !== null ? ' Your current average is ' + m.avg.toFixed(1) + ' days.' : '') + '</span></div>';
   h += '<div class="card"><label class="small" for="vname" style="font-weight:600">What are you tracking?</label>' +
     '<input id="vname" class="text" maxlength="40" placeholder="For example: drinking" value="' + esc(S.name) + '" autocomplete="off"></div>';
+  h += syncCard();
   h += '<div class="card" style="gap:0;padding-block:4px">' +
     '<button class="setting" data-act="export"><span>Export my data as CSV</span><span class="mute">›</span></button>' +
     '<button class="setting" data-act="import"><span>Import a CSV backup</span><span class="mute">›</span></button>' +
     (S.demo ? '<button class="setting" data-act="exitDemo"><span>Exit demo and return to my log</span><span class="mute">›</span></button>'
       : '<button class="setting" data-act="demo"><span>Explore with demo data</span><span class="mute">›</span></button>') +
     '<button class="setting danger" data-act="erase"><span>' + (confirmErase ? 'Tap again to erase everything' : 'Erase all my data') + '</span><span>' + (confirmErase ? '!' : '') + '</span></button></div>';
-  h += '<p class="tiny mute" style="line-height:1.5;padding:0 4px">Your log stays on this iPhone only. Nothing is sent anywhere. Export a backup now and then, since deleting the app from your home screen deletes its data.</p>';
+  h += '<p class="tiny mute" style="line-height:1.5;padding:0 4px">' + (S.auth ? 'Your log is saved on this device and in your private Leaves account. Only you can read it after signing in.' : 'Your log stays on this device only. Sign in to back it up and sync it, or export a CSV now and then, since deleting the app from your home screen deletes its data.') + '</p>';
   return h;
+}
+
+function ago(t) {
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago';
+}
+function syncCard() {
+  if (!S.auth) {
+    return '<div class="card"><h2>Sync across devices</h2><span class="small mute">Sign in to keep your log backed up and the same on your phone and other devices.</span>' +
+      '<button class="btn primary" data-act="auth">Sign in or create account</button></div>';
+  }
+  const st = S.demo ? 'Paused while showing demo data.' : (Sync.status || (S.lastSync ? 'Synced ' + ago(S.lastSync) : 'Not synced yet'));
+  return '<div class="card" style="gap:0;padding-block:8px 4px"><div style="display:flex;flex-direction:column;gap:2px;padding-bottom:8px"><h2>Sync</h2>' +
+    '<span class="small">Signed in as ' + esc(S.auth.email || 'your account') + '</span><span class="small mute">' + esc(st) + '</span></div>' +
+    '<button class="setting" data-act="syncNow"><span>Sync now</span><span class="mute">›</span></button>' +
+    '<button class="setting" data-act="signOut"><span>Sign out</span><span class="mute">›</span></button></div>';
 }
 
 // ---------- layer: sheet, setup, toast ----------
@@ -230,7 +265,8 @@ function renderLayer() {
       '<div class="small" style="font-weight:600">Goal: days between uses, on average</div>' +
       '<div class="stepper"><button class="sq" data-act="dec" aria-label="Fewer days">−</button><span class="mono" style="font-size:34px;font-weight:600;color:var(--acc)">' + S.target + '</span><button class="sq" data-act="inc" aria-label="More days">+</button></div>' +
       '<button class="btn primary" data-act="start">Start tracking</button>' +
-      '<button class="link" style="text-align:center" data-act="demoStart">Or look around with demo data</button></div>';
+      '<button class="link" style="text-align:center" data-act="auth">Already use Leaves? Sign in</button>' +
+      '<button class="link" style="text-align:center;margin-top:-12px" data-act="demoStart">Or look around with demo data</button></div>';
   }
   if (sheet) {
     const s = sheet;
@@ -247,6 +283,21 @@ function renderLayer() {
       '<div class="actions">' + (s.id ? '<button class="btn danger" data-act="del">' + (s.confirmDel ? 'Confirm' : 'Delete') + '</button>' : '<button class="btn" data-act="close">Cancel</button>') +
       '<button class="btn primary" data-act="saveUse">Save</button></div></div></div>';
   }
+  if (authSheet) {
+    const a = authSheet;
+    const titles = { in: 'Sign in', up: 'Create account', forgot: 'Reset password', reset: 'Set a new password' };
+    const go = { in: 'Sign in', up: 'Create account', forgot: 'Send reset link', reset: 'Save password' };
+    h += '<div class="scrim" data-act="authBg" style="z-index:45"><form class="sheet" id="authForm" role="dialog" aria-modal="true" aria-labelledby="auT">' +
+      '<h3 id="auT">' + titles[a.mode] + '</h3>' +
+      (a.mode === 'in' || a.mode === 'up' ? '<span class="small mute">Your log is stored in a private account that only you can read.</span>' : '') +
+      (a.mode !== 'reset' ? '<label class="lab" style="display:flex;flex-direction:column;gap:6px">Email<input id="aemail" class="text" type="email" autocomplete="username" inputmode="email" autocapitalize="off" value="' + esc(a.email) + '"></label>' : '<input id="aemail" type="hidden" value="x">') +
+      (a.mode !== 'forgot' ? '<label class="lab" style="display:flex;flex-direction:column;gap:6px">Password<input id="apass" class="text" type="password" minlength="8" autocomplete="' + (a.mode === 'in' ? 'current-password' : 'new-password') + '"></label>' : '') +
+      (a.msg ? '<div class="hint" role="alert">' + esc(a.msg) + '</div>' : '') +
+      '<div class="actions"><button type="button" class="btn" data-act="authClose">Cancel</button><button type="submit" class="btn primary"' + (a.busy ? ' disabled' : '') + '>' + (a.busy ? 'Working…' : go[a.mode]) + '</button></div>' +
+      (a.mode === 'in' ? '<div class="row"><button type="button" class="link" data-act="authMode" data-m="up">Create an account</button><button type="button" class="link" data-act="authMode" data-m="forgot">Forgot password?</button></div>' : '') +
+      (a.mode === 'up' || a.mode === 'forgot' ? '<button type="button" class="link" data-act="authMode" data-m="in">I already have an account</button>' : '') +
+      '</form></div>';
+  }
   if (toastMsg) h += '<div class="toast" role="status"><span>' + esc(toastMsg.msg) + '</span>' + (toastMsg.undo ? '<button data-act="undo">Undo</button>' : '') + '</div>';
   const layer = $('layer');
   const focusId = document.activeElement && document.activeElement.id;
@@ -260,6 +311,135 @@ function readSheet() {
   if ($('fn')) sheet.note = $('fn').value;
 }
 
+
+// ---------- account and sync (Supabase, plain REST) ----------
+const SB_URL = 'https://udsktkqgkmpkbvrfvrri.supabase.co';
+const SB_KEY = 'sb_publishable_bF4iEXI1RgW3FR02vRreHQ_ejOk6dIX';
+function rawSave() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
+async function sbFetch(path, opts, token) {
+  opts = opts || {};
+  const headers = Object.assign({ apikey: SB_KEY, 'Content-Type': 'application/json' }, opts.headers || {});
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const res = await fetch(SB_URL + path, Object.assign({}, opts, { headers }));
+  const text = await res.text();
+  let data = null; try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+  if (!res.ok) { const err = new Error((data && (data.msg || data.message || data.error_description || data.error)) || ('HTTP ' + res.status)); err.status = res.status; throw err; }
+  return data;
+}
+function setSession(d) {
+  S.auth = { at: d.access_token, rt: d.refresh_token, exp: Date.now() + (d.expires_in || 3600) * 1000, uid: d.user && d.user.id, email: d.user && d.user.email };
+  rawSave();
+}
+const Sync = {
+  status: '', busy: false, timer: null,
+  soon() { clearTimeout(this.timer); if (S.auth && !S.demo) this.timer = setTimeout(() => this.run(), 1500); },
+  async token() {
+    if (!S.auth) throw new Error('Signed out');
+    if (Date.now() < S.auth.exp - 60000) return S.auth.at;
+    try {
+      setSession(await sbFetch('/auth/v1/token?grant_type=refresh_token', { method: 'POST', body: JSON.stringify({ refresh_token: S.auth.rt }) }));
+    } catch (e) {
+      if (e.status === 400 || e.status === 401) { S.auth = null; rawSave(); render(); toast('Please sign in again to keep syncing.'); }
+      throw e;
+    }
+    return S.auth.at;
+  },
+  async run() {
+    if (!S.auth || S.demo || this.busy) return;
+    if (!navigator.onLine) { this.status = 'Offline. Changes will sync when you reconnect.'; return; }
+    this.busy = true; this.status = 'Syncing…'; if (tab === 'goals') render();
+    try {
+      const tk = await this.token();
+      const uid = S.auth.uid;
+      const [rows, sets] = await Promise.all([
+        sbFetch('/rest/v1/uses?select=*', {}, tk),
+        sbFetch('/rest/v1/settings?select=*', {}, tk)
+      ]);
+      const local = {}; S.uses.forEach((u) => { local[u.id] = u; });
+      const remote = {};
+      rows.forEach((r) => {
+        const ru = Date.parse(r.updated_at); remote[r.id] = ru;
+        const l = local[r.id];
+        if (r.deleted) {
+          if (l && (l.u || 0) <= ru) { delete local[r.id]; S.deleted[r.id] = Math.max(S.deleted[r.id] || 0, ru); }
+          else if (!l) S.deleted[r.id] = Math.max(S.deleted[r.id] || 0, ru);
+        } else {
+          const dl = S.deleted[r.id];
+          if (dl && dl >= ru) return;
+          if (!l || (l.u || 0) < ru) { local[r.id] = { id: r.id, d: r.d, t: r.t, before: r.before, after: r.after, note: r.note, ctx: r.ctx, u: ru }; delete S.deleted[r.id]; }
+        }
+      });
+      S.uses = Object.keys(local).map((k) => local[k]);
+      const push = [];
+      const now = Date.now();
+      S.uses.forEach((u) => {
+        if (!(u.id in remote) || (u.u || 0) > remote[u.id]) {
+          if (!u.u) u.u = now;
+          push.push({ user_id: uid, id: u.id, d: u.d, t: u.t || '', before: u.before || '', after: u.after || '', note: u.note || '', ctx: u.ctx || '', deleted: false, updated_at: new Date(u.u).toISOString() });
+        }
+      });
+      Object.keys(S.deleted).forEach((id) => {
+        const ts = S.deleted[id];
+        if (!(id in remote) || ts > remote[id]) push.push({ user_id: uid, id, d: '1970-01-01', t: '', before: '', after: '', note: '', ctx: '', deleted: true, updated_at: new Date(ts).toISOString() });
+      });
+      if (push.length) await sbFetch('/rest/v1/uses?on_conflict=user_id,id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify(push) }, tk);
+      const rs = sets[0], rsu = rs ? Date.parse(rs.updated_at) : 0;
+      if (rs && rsu > (S.su || 0)) { S.name = rs.name; S.target = rs.target; S.su = rsu; }
+      else if (!rs || (S.su || 0) > rsu) {
+        if (!S.su) S.su = now;
+        await sbFetch('/rest/v1/settings?on_conflict=user_id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify({ user_id: uid, name: S.name, target: S.target, updated_at: new Date(S.su).toISOString() }) }, tk);
+      }
+      if (S.uses.length || S.name) S.setup = true;
+      S.lastSync = Date.now(); this.status = '';
+      snap(); rawSave();
+    } catch (e) {
+      this.status = 'Sync failed: ' + e.message;
+    } finally {
+      this.busy = false; render();
+    }
+  }
+};
+async function authSubmit() {
+  const a = authSheet;
+  a.email = $('aemail').value.trim(); const pw = $('apass') ? $('apass').value : '';
+  if (!a.email || (a.mode !== 'forgot' && pw.length < 8)) { a.msg = a.mode === 'forgot' ? 'Enter your email.' : 'Enter your email and a password of at least 8 characters.'; renderLayer(); return; }
+  a.busy = true; a.msg = ''; renderLayer();
+  try {
+    if (a.mode === 'in') {
+      setSession(await sbFetch('/auth/v1/token?grant_type=password', { method: 'POST', body: JSON.stringify({ email: a.email, password: pw }) }));
+      authSheet = null; render(); toast('Signed in. Syncing your log.'); Sync.run();
+    } else if (a.mode === 'up') {
+      const d = await sbFetch('/auth/v1/signup', { method: 'POST', body: JSON.stringify({ email: a.email, password: pw }) });
+      if (d && d.access_token) { setSession(d); authSheet = null; render(); toast('Account created. Syncing your log.'); Sync.run(); return; }
+      a.mode = 'in'; a.msg = 'Check your email and tap the confirm link. Then come back here and sign in.';
+    } else if (a.mode === 'forgot') {
+      await sbFetch('/auth/v1/recover', { method: 'POST', body: JSON.stringify({ email: a.email, redirect_to: location.origin + location.pathname }) });
+      a.mode = 'in'; a.msg = 'If that email has an account, a reset link is on its way. It opens in Safari, where you can set a new password.';
+    } else if (a.mode === 'reset') {
+      await sbFetch('/auth/v1/user', { method: 'PUT', body: JSON.stringify({ password: pw }) }, a.token);
+      authSheet = null; render(); toast('Password updated. Sign in with it in the Leaves app.'); return;
+    }
+  } catch (e) {
+    a.msg = /invalid login/i.test(e.message) ? 'That email and password don’t match.' : /not confirmed/i.test(e.message) ? 'Confirm your email first, using the link we sent.' : e.message;
+  }
+  a.busy = false; if (authSheet) renderLayer();
+}
+function signOut() {
+  const at = S.auth && S.auth.at;
+  S.auth = null; S.lastSync = 0; rawSave(); render(); toast('Signed out. Your log stays on this device.');
+  if (at) sbFetch('/auth/v1/logout', { method: 'POST' }, at).catch(() => {});
+}
+// Links from Supabase emails (confirm or reset) land here with tokens in the hash.
+(function readAuthHash() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (!h.get('access_token') && !h.get('error_description')) return;
+  window.history.replaceState(null, '', location.pathname);
+  if (h.get('error_description')) { setTimeout(() => toast(h.get('error_description')), 300); return; }
+  if (h.get('type') === 'recovery') { authSheet = { mode: 'reset', email: '', msg: '', token: h.get('access_token') }; return; }
+  setSession({ access_token: h.get('access_token'), refresh_token: h.get('refresh_token'), expires_in: +h.get('expires_in') || 3600, user: null });
+  pendingWho = true;
+})();
+
 // ---------- actions ----------
 function loadDemo() {
   const D = window.LEAVES_DEMO;
@@ -268,11 +448,11 @@ function loadDemo() {
   S.stash = { uses: S.uses, name: S.name, target: S.target };
   S.uses = D.uses.map((r, i) => ({ id: 'demo' + i, d: addDays(r[0], shift), t: r[1], before: r[2], after: r[3], note: r[4], ctx: r[5] }));
   S.name = D.name; S.target = 10; S.demo = true; S.setup = true;
-  save(); tab = 'overview'; render();
+  snap(); save(); tab = 'overview'; render();
 }
 function exitDemo() {
   const st = S.stash || { uses: [], name: '', target: 10 };
-  S.uses = st.uses; S.name = st.name; S.target = st.target; S.demo = false; S.stash = null;
+  S.uses = st.uses; S.name = st.name; S.target = st.target; S.demo = false; S.stash = null; snap();
   if (!S.name && !S.uses.length) S.setup = false;
   save(); render();
 }
@@ -332,7 +512,7 @@ function importCsv(text) {
 document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-tab],[data-act],[data-edit],[data-chip],[data-win]');
   if (!el) return;
-  if (el.dataset.act === 'closeBg' && ev.target !== el) return;
+  if ((el.dataset.act === 'closeBg' || el.dataset.act === 'authBg') && ev.target !== el) return;
   if (el.dataset.tab) { tab = el.dataset.tab; confirmErase = false; window.history.replaceState(null, '', '#' + tab); render(); $('main').scrollTop = 0; return; }
   if (el.dataset.win) { fwin = el.dataset.win; render(); return; }
   if (el.dataset.edit) {
@@ -379,11 +559,17 @@ document.addEventListener('click', (ev) => {
   else if (a === 'start') { S.name = $('sname').value.trim(); S.setup = true; save(); render(); }
   else if (a === 'demoStart' || a === 'demo') loadDemo();
   else if (a === 'exitDemo') exitDemo();
+  else if (a === 'auth') { authSheet = { mode: 'in', email: (S.auth && S.auth.email) || '', msg: '' }; renderLayer(); }
+  else if (a === 'authClose' || a === 'authBg') { authSheet = null; renderLayer(); }
+  else if (a === 'authMode') { const em = $('aemail') ? $('aemail').value : authSheet.email; authSheet = { mode: el.dataset.m, email: em, msg: '' }; renderLayer(); }
+  else if (a === 'syncNow') Sync.run();
+  else if (a === 'signOut') signOut();
   else if (a === 'export') exportCsv();
   else if (a === 'import') $('importFile').click();
   else if (a === 'erase') {
     if (!confirmErase) { confirmErase = true; render(); return; }
-    const keepTarget = S.target; S = blank(); S.target = keepTarget; confirmErase = false; save(); tab = 'overview'; render();
+    if (S.demo) exitDemo();
+    S.uses = []; S.name = ''; S.setup = false; confirmErase = false; save(); tab = 'overview'; render();
   }
 });
 document.addEventListener('change', (ev) => {
@@ -393,12 +579,17 @@ document.addEventListener('change', (ev) => {
     ev.target.value = '';
   }
 });
+document.addEventListener('submit', (ev) => { if (ev.target.id === 'authForm') { ev.preventDefault(); if (!authSheet.busy) authSubmit(); } });
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && sheet) { sheet = null; renderLayer(); } });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); Sync.run(); } });
+window.addEventListener('online', () => Sync.run());
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (['overview', 'history', 'feelings', 'goals'].includes(h)) { tab = h; render(); } });
 
 // demo data loads lazily so a first launch stays light
 const ds = document.createElement('script'); ds.src = 'demo.js'; document.head.appendChild(ds);
 render();
+if (pendingWho && S.auth) {
+  sbFetch('/auth/v1/user', {}, S.auth.at).then((u) => { S.auth.uid = u.id; S.auth.email = u.email; rawSave(); toast('Email confirmed and signed in.'); Sync.run(); }).catch(() => { S.auth = null; rawSave(); render(); });
+} else if (S.auth) Sync.run();
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 })();
