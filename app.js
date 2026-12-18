@@ -313,12 +313,16 @@ function readSheet() {
 
 
 // ---------- account and sync (Supabase, plain REST) ----------
-const SB_URL = 'https://udsktkqgkmpkbvrfvrri.supabase.co';
-const SB_KEY = 'sb_publishable_bF4iEXI1RgW3FR02vRreHQ_ejOk6dIX';
+// Leaves shares a Supabase project with Prepper Inventory. Its tables live in the `leaves` schema,
+// and sign-in is shared; the project's row-level security only lets accounts with the Leaves app in.
+const SB_URL = 'https://nennevullfiolqgtwbge.supabase.co';
+const SB_KEY = 'sb_publishable_O3pYrhygDlftxZhTrSsG3A_MMN2eE1-';
+const SB_SCHEMA = 'leaves';
 function rawSave() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
 async function sbFetch(path, opts, token) {
   opts = opts || {};
   const headers = Object.assign({ apikey: SB_KEY, 'Content-Type': 'application/json' }, opts.headers || {});
+  if (path.indexOf('/rest/v1/') === 0) { headers['Accept-Profile'] = SB_SCHEMA; headers['Content-Profile'] = SB_SCHEMA; }
   if (token) headers.Authorization = 'Bearer ' + token;
   const res = await fetch(SB_URL + path, Object.assign({}, opts, { headers }));
   const text = await res.text();
@@ -409,7 +413,7 @@ async function authSubmit() {
       setSession(await sbFetch('/auth/v1/token?grant_type=password', { method: 'POST', body: JSON.stringify({ email: a.email, password: pw }) }));
       authSheet = null; render(); toast('Signed in. Syncing your log.'); Sync.run();
     } else if (a.mode === 'up') {
-      const d = await sbFetch('/auth/v1/signup', { method: 'POST', body: JSON.stringify({ email: a.email, password: pw }) });
+      const d = await sbFetch('/auth/v1/signup', { method: 'POST', body: JSON.stringify({ email: a.email, password: pw, data: { app: 'leaves' } }) });
       if (d && d.access_token) { setSession(d); authSheet = null; render(); toast('Account created. Syncing your log.'); Sync.run(); return; }
       a.mode = 'in'; a.msg = 'Check your email and tap the confirm link. Then come back here and sign in.';
     } else if (a.mode === 'forgot') {
